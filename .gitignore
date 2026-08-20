@@ -1,0 +1,5 @@
+node_modules/
+lib/
+*.tgz
+.npm-cache/
+e2e-*.png
