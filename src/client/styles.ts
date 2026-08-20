@@ -184,6 +184,27 @@ export const PANEL_CSS = `
 .dso-dotUser {
   background: var(--dsw-alias-brand-primary);
 }
+.dso-dotAssistant {
+  background: transparent;
+  border: 1px solid var(--dsw-alias-label-tertiary);
+  width: 5px;
+  height: 5px;
+  margin-top: 7px;
+}
+/* 回答子层：缩进 + 次级色 */
+.dso-rowSub {
+  padding-left: 26px;
+  color: var(--dsw-alias-label-secondary);
+}
+.dso-rowSub.dso-rowActive {
+  color: var(--dsw-alias-label-primary);
+}
+/* 提问行装饰性箭头（指示有子项，点击仍跳转） */
+.dso-chevron {
+  flex: none;
+  color: var(--dsw-alias-label-caption);
+  margin-left: 6px;
+}
 .dso-text {
   flex: 1;
   min-width: 0;

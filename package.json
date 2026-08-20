@@ -1,7 +1,7 @@
 {
   "name": "@dsh-external/dsh-chat-outline",
-  "version": "0.2.0",
-  "description": "对话消息大纲（纯问题导航）：右侧悬停展开，完整索引全部用户提问（经 history RPC 直读日志，不碰聊天窗口），点击跳转对应消息",
+  "version": "0.3.0",
+  "description": "对话大纲（提问+AI回答首句两级结构）：右侧悬停展开，完整索引全部提问与回答首句（经 history RPC 直读日志，不碰聊天窗口），点击跳转对应消息",
   "private": true,
   "type": "module",
   "main": "./lib/index.js",

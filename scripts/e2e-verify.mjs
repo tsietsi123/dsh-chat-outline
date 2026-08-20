@@ -59,17 +59,19 @@ if (strip) {
       count: p.querySelector('.dso-count')?.textContent,
       status: p.querySelector('.dso-status')?.textContent ?? null,
       dayHeads: Array.from(p.querySelectorAll('.dso-dayHead')).map((el) => el.textContent),
-      items: Array.from(p.querySelectorAll('.dso-row')).map((r) => ({
+      rows: Array.from(p.querySelectorAll('.dso-row')).map((r) => ({
+        cls: r.className,
         text: r.querySelector('.dso-text')?.textContent,
         time: r.querySelector('.dso-time')?.textContent,
+        chevron: !!r.querySelector('.dso-chevron'),
         active: r.classList.contains('dso-rowActive'),
-      })).slice(0, 30),
+      })).slice(0, 40),
       dividers: Array.from(p.querySelectorAll('.dso-divider')).map((el) => el.textContent.trim()),
       footer: p.querySelector('.dso-footer')?.textContent,
     }
   })
   console.log('panel:', JSON.stringify(panel, null, 1))
-  await page.screenshot({ path: OUT + '/e2e-v2-questions.png' })
+  await page.screenshot({ path: OUT + '/e2e-v3-hierarchy.png' })
 
   // 移出收起
   await page.mouse.move(80, 80)

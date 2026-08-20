@@ -1,17 +1,21 @@
 /**
- * 对话大纲面板 v2：纯问题导航。
+ * 对话大纲面板 v0.3：提问 + AI 回答首句的两级结构。
  *
  * 数据面：
- * - 提问索引来自会话日志（api.sessions.history 逐页拉取），完全不碰聊天窗口，
- *   阅读位置天然不受影响；localStorage 按会话缓存，打开时先渲染缓存再静默增量校正。
- * - 实时提问经聊天快照（user/steering 节点）合并进索引。
+ * - 完整索引来自会话日志（api.sessions.history 逐页拉取），完全不碰聊天窗口，
+ *   阅读位置天然不受影响；localStorage 按会话缓存（v2 格式），打开时先渲染
+ *   缓存再静默增量校正。
+ * - 实时合并：聊天快照的 user/steering 提问与已结算 assistant 回答并入索引；
+ *   流式中的回答（无 finalNode）作为临时覆盖层渲染在所属提问之下。
  * - 压缩检查点投影为「上下文已压缩」分隔标记。
  *
  * 交互：
  * - 悬停条 → 展开面板；移出收起；图钉固定；Esc/关闭按钮收起。
- * - 点击提问：窗口内直接滚动+闪光；窗口外自动逐页 loadOlder 直到目标进入窗口
- *   （上限 MAX_JUMP_PAGES 页），跳转后面板保持展开。
- * - 面板跟随对话滚动高亮当前阅读位置对应的提问；按天分组 + 时间戳。
+ * - 点击提问/回答：窗口内直接滚动+闪光；窗口外自动逐页 loadOlder 直到目标
+ *   进入窗口（上限 MAX_JUMP_PAGES 页），跳转后面板保持展开。
+ * - 面板跟随对话滚动高亮当前阅读位置对应的条目（提问或回答）。
+ * - 层级：回答缩进为提问的子层（空心点 + 次级色 + 提问行装饰箭头）；
+ *   按天分组 + 提问时间戳。
  *
  * 组件只消费框架标准套件（useSession / sessionId），运行时服务经 runtime.ts 桥接。
  */
@@ -23,9 +27,11 @@ import {
   saveCache,
   indexBounds,
   questionText,
+  firstSentence,
   MAX_JUMP_PAGES,
   type OutlineItem,
   type QuestionRecord,
+  type AnswerRecord,
 } from './questions.js'
 import { getRuntime } from './runtime.js'
 
@@ -70,7 +76,7 @@ function timeLabel(time: number): string {
   return `${pad(date.getHours())}:${pad(date.getMinutes())}`
 }
 
-/* ---------------- 快照事实：实时提问 + seq→锚点 key ---------------- */
+/* ---------------- 快照事实 ---------------- */
 
 interface ChatNodeLike {
   readonly key: string
@@ -81,6 +87,13 @@ interface ChatNodeLike {
     readonly seq?: number
     readonly time?: number
     readonly content?: readonly { type?: string; text?: string }[]
+    readonly blocks?: readonly { kind?: string; text?: string }[]
+    readonly finalNode?: {
+      readonly seq?: number
+      readonly time?: number
+      readonly interrupted?: boolean
+      readonly blocks?: readonly { kind?: string; text?: string }[]
+    }
   }
 }
 
@@ -91,23 +104,148 @@ interface ChatLike {
   }
 }
 
-function snapshotFacts(chat: unknown): { questions: QuestionRecord[]; seqToKey: Map<number, string> } {
+/** 流式中的回答（临时覆盖层，无稳定 seq，用节点 key 跳转）。 */
+export interface PartialAnswer {
+  key: string
+  time: number
+  text: string
+  questionSeq: number | null
+}
+
+interface SnapshotFacts {
+  questions: QuestionRecord[]
+  answers: AnswerRecord[]
+  partials: PartialAnswer[]
+  seqToKey: Map<number, string>
+}
+
+function snapshotFacts(chat: unknown): SnapshotFacts {
   const questions: QuestionRecord[] = []
+  const answers: AnswerRecord[] = []
+  const partials: PartialAnswer[] = []
   const seqToKey = new Map<number, string>()
   const snapshot = chat as ChatLike | undefined
-  if (!snapshot || !Array.isArray(snapshot.order) || !snapshot.nodes) return { questions, seqToKey }
+  if (!snapshot || !Array.isArray(snapshot.order) || !snapshot.nodes) {
+    return { questions, answers, partials, seqToKey }
+  }
+  let lastQuestionSeq: number | null = null
   for (const key of snapshot.order) {
     const node = snapshot.nodes.get(key)
     if (!node || node.visibility === 'hidden') continue
     const data = node.data
-    if (!data || (data.kind !== 'user' && data.kind !== 'steering')) continue
-    if (typeof data.seq !== 'number') continue
-    seqToKey.set(data.seq, key)
-    const text = questionText(data.content)
-    if (text === null) continue
-    questions.push({ kind: 'question', seq: data.seq, time: data.time ?? 0, text })
+    if (!data) continue
+
+    if (data.kind === 'user' || data.kind === 'steering') {
+      if (typeof data.seq !== 'number') continue
+      seqToKey.set(data.seq, key)
+      lastQuestionSeq = data.seq
+      const text = questionText(data.content)
+      if (text !== null) questions.push({ kind: 'question', seq: data.seq, time: data.time ?? 0, text })
+      continue
+    }
+
+    if (node.kind === 'assistant-step') {
+      const finalNode = data.finalNode
+      if (finalNode && finalNode.interrupted !== true && typeof finalNode.seq === 'number') {
+        // 已结算回答：seq = assistant/message 事件 seq，与历史侧一致
+        seqToKey.set(finalNode.seq, key)
+        const text = blocksText(finalNode.blocks ?? data.blocks)
+        if (text) answers.push({ kind: 'answer', seq: finalNode.seq, time: finalNode.time ?? data.time ?? 0, text, questionSeq: lastQuestionSeq })
+      } else if (!finalNode) {
+        // 流式中：临时覆盖层
+        const text = blocksText(data.blocks)
+        if (text) partials.push({ key, time: data.time ?? 0, text, questionSeq: lastQuestionSeq })
+      }
+      continue
+    }
+
+    if (node.kind === 'compaction' && typeof data.seq === 'number') {
+      seqToKey.set(data.seq, key)
+    }
   }
-  return { questions, seqToKey }
+  return { questions, answers, partials, seqToKey }
+}
+
+function blocksText(blocks: readonly { kind?: string; text?: string }[] | undefined): string {
+  if (!Array.isArray(blocks)) return ''
+  let out = ''
+  for (const block of blocks) {
+    if (block && block.kind === 'text' && typeof block.text === 'string' && block.text.trim() !== '') {
+      out += (out ? '\n' : '') + block.text
+    }
+  }
+  return out.trim() ? firstSentence(out) : ''
+}
+
+/* ---------------- 渲染行构建 ---------------- */
+
+type DisplayRow =
+  | { type: 'day'; label: string }
+  | { type: 'question'; item: QuestionRecord; hasChildren: boolean }
+  | { type: 'answer'; item: AnswerRecord | PartialAnswer }
+  | { type: 'compaction'; item: Extract<OutlineItem, { kind: 'compaction' }> }
+
+function buildRows(items: OutlineItem[], partials: PartialAnswer[]): DisplayRow[] {
+  const rows: DisplayRow[] = []
+  // 有子项的提问（含临时覆盖层）
+  const childrenSeqs = new Set<number>()
+  for (const item of items) {
+    if (item.kind === 'answer' && item.questionSeq !== null) childrenSeqs.add(item.questionSeq)
+  }
+  for (const partial of partials) {
+    if (partial.questionSeq !== null) childrenSeqs.add(partial.questionSeq)
+  }
+  const overlayByQuestion = new Map<number | null, PartialAnswer[]>()
+  for (const partial of partials) {
+    const list = overlayByQuestion.get(partial.questionSeq)
+    if (list) list.push(partial)
+    else overlayByQuestion.set(partial.questionSeq, [partial])
+  }
+
+  let lastDay = ''
+  let lastQuestionSeq: number | null = null
+  let pending: (AnswerRecord | PartialAnswer)[] = []
+
+  const flush = () => {
+    for (const answer of pending) rows.push({ type: 'answer', item: answer })
+    pending = []
+  }
+  const dayFor = (time: number) => {
+    const label = dayLabel(time)
+    if (label !== lastDay) {
+      rows.push({ type: 'day', label })
+      lastDay = label
+    }
+  }
+
+  for (const item of items) {
+    if (item.kind === 'question') {
+      flush()
+      dayFor(item.time)
+      rows.push({ type: 'question', item, hasChildren: childrenSeqs.has(item.seq) })
+      lastQuestionSeq = item.seq
+      pending = [...(overlayByQuestion.get(item.seq) ?? [])]
+    } else if (item.kind === 'answer') {
+      if (item.questionSeq !== null && item.questionSeq === lastQuestionSeq) {
+        pending.push(item)
+      } else {
+        // 无归属/归属提问已被压缩移除 → 平铺顶层
+        flush()
+        dayFor(item.time)
+        rows.push({ type: 'answer', item })
+      }
+    } else {
+      flush()
+      dayFor(item.time)
+      rows.push({ type: 'compaction', item })
+    }
+  }
+  flush()
+  for (const partial of overlayByQuestion.get(null) ?? []) {
+    dayFor(partial.time)
+    rows.push({ type: 'answer', item: partial })
+  }
+  return rows
 }
 
 /* ---------------- 面板 ---------------- */
@@ -130,18 +268,7 @@ export function OutlinePanel({ sessionId, useSession }: OutlinePanelProps): Reac
   const [jumpingSeq, setJumpingSeq] = useState<number | null>(null)
   const [jumpFailed, setJumpFailed] = useState(false)
 
-  const { questions: liveQuestions, seqToKey } = useMemo(() => snapshotFacts(chat), [chat])
-
-  const groups = useMemo(() => {
-    const out: { label: string; items: OutlineItem[] }[] = []
-    for (const item of items) {
-      const label = dayLabel(item.time)
-      const last = out[out.length - 1]
-      if (last && last.label === label) last.items.push(item)
-      else out.push({ label, items: [item] })
-    }
-    return out
-  }, [items])
+  const { questions: liveQuestions, answers: liveAnswers, partials, seqToKey } = useMemo(() => snapshotFacts(chat), [chat])
 
   const itemsRef = useRef(items)
   itemsRef.current = items
@@ -198,10 +325,10 @@ export function OutlinePanel({ sessionId, useSession }: OutlinePanelProps): Reac
     }
   }, [sessionId, retryNonce])
 
-  /* ---------------- 实时提问合并（聊天快照） ---------------- */
+  /* ---------------- 实时合并（聊天快照：提问 + 已结算回答） ---------------- */
 
   useEffect(() => {
-    if (liveQuestions.length === 0) return
+    if (liveQuestions.length === 0 && liveAnswers.length === 0) return
     setItems((previous) => {
       const bySeq = new Map<number, OutlineItem>(previous.map((item) => [item.seq, item]))
       let changed = false
@@ -212,10 +339,17 @@ export function OutlinePanel({ sessionId, useSession }: OutlinePanelProps): Reac
           changed = true
         }
       }
+      for (const answer of liveAnswers) {
+        const existing = bySeq.get(answer.seq)
+        if (!existing || (existing.kind === 'answer' && (existing.text !== answer.text || existing.questionSeq !== answer.questionSeq))) {
+          bySeq.set(answer.seq, answer)
+          changed = true
+        }
+      }
       if (!changed) return previous
       return [...bySeq.values()].sort((a, b) => a.seq - b.seq)
     })
-  }, [liveQuestions])
+  }, [liveQuestions, liveAnswers])
 
   /* ---------------- 缓存持久化（防抖） ---------------- */
 
@@ -271,7 +405,7 @@ export function OutlinePanel({ sessionId, useSession }: OutlinePanelProps): Reac
     return () => observer.disconnect()
   }, [sessionId])
 
-  /* ---------------- 活跃提问：跟随对话滚动 ---------------- */
+  /* ---------------- 活跃条目：跟随对话滚动 ---------------- */
 
   const updateActive = useCallback(() => {
     const scrollport = scrollContainer()
@@ -280,7 +414,6 @@ export function OutlinePanel({ sessionId, useSession }: OutlinePanelProps): Reac
     const threshold = viewportTop + 88
     let next: number | null = null
     for (const item of itemsRef.current) {
-      if (item.kind !== 'question') continue
       const key = seqToKeyRef.current.get(item.seq)
       if (!key) continue
       const row = anchorRow(key)
@@ -322,13 +455,6 @@ export function OutlinePanel({ sessionId, useSession }: OutlinePanelProps): Reac
     if (!expanded) return
     updateActive()
   }, [items, seqToKey, expanded, updateActive])
-
-  // 加载完成后定位到最新提问
-  useEffect(() => {
-    if (phase === 'ready' && listRef.current) {
-      listRef.current.scrollTop = listRef.current.scrollHeight
-    }
-  }, [phase])
 
   /* ---------------- Esc 关闭 ---------------- */
 
@@ -392,15 +518,18 @@ export function OutlinePanel({ sessionId, useSession }: OutlinePanelProps): Reac
   /* ---------------- 渲染 ---------------- */
 
   const questionCount = items.filter((item) => item.kind === 'question').length
+  const answerCount = items.filter((item) => item.kind === 'answer').length
   const emptyDone = phase === 'ready' && !refreshing && complete && items.length === 0
   if (!chatVisible || emptyDone) return null
+
+  const rows = buildRows(items, partials)
 
   const pinLabel = pinned ? '取消固定' : '固定大纲'
   const footerText =
     jumpingSeq !== null
       ? '正在跳转到更早的消息…'
       : jumpFailed
-        ? '该提问暂不可达（更早的消息未加载）'
+        ? '该条目暂不可达（更早的消息未加载）'
         : refreshing
           ? '正在同步提问…'
           : pinned
@@ -436,7 +565,7 @@ export function OutlinePanel({ sessionId, useSession }: OutlinePanelProps): Reac
         <header className="dso-header">
           <div className="dso-headerTitle">
             <span className="dso-title">对话大纲</span>
-            <span className="dso-count">{questionCount} 条</span>
+            <span className="dso-count">{questionCount} 个提问 · {answerCount} 个回答</span>
           </div>
           <div className="dso-headerActions">
             <button
@@ -488,41 +617,74 @@ export function OutlinePanel({ sessionId, useSession }: OutlinePanelProps): Reac
 
         {phase === 'ready' && items.length > 0 && (
           <ul className="dso-list" ref={listRef}>
-            {groups.map((group, groupIndex) => (
-              <React.Fragment key={`g${groupIndex}`}>
-                <li className="dso-dayHead">{group.label}</li>
-                {group.items.map((item) =>
-                  item.kind === 'compaction' ? (
-                    <li key={`c${item.seq}`} className="dso-entry">
-                      <button
-                        type="button"
-                        className="dso-divider"
-                        onClick={() => jumpTo(item.seq)}
-                        title="跳转到压缩检查点"
-                      >
-                        <span className="dso-dividerLine" />
-                        <span>上下文已压缩</span>
-                        <span className="dso-dividerLine" />
-                      </button>
-                    </li>
-                  ) : (
-                    <li key={`q${item.seq}`} className="dso-entry">
-                      <button
-                        type="button"
-                        className={item.seq === activeSeq ? 'dso-row dso-rowActive' : 'dso-row'}
-                        disabled={jumpingSeq !== null}
-                        onClick={() => jumpTo(item.seq)}
-                        title={item.text}
-                      >
-                        <span className="dso-dot dso-dotUser" />
-                        <span className="dso-text">{item.text}</span>
-                        <span className="dso-time">{timeLabel(item.time)}</span>
-                      </button>
-                    </li>
-                  ),
-                )}
-              </React.Fragment>
-            ))}
+            {rows.map((row, index) => {
+              if (row.type === 'day') {
+                return (
+                  <li key={`d${index}`} className="dso-dayHead">
+                    {row.label}
+                  </li>
+                )
+              }
+              if (row.type === 'question') {
+                return (
+                  <li key={`q${row.item.seq}`} className="dso-entry">
+                    <button
+                      type="button"
+                      className={row.item.seq === activeSeq ? 'dso-row dso-rowActive' : 'dso-row'}
+                      disabled={jumpingSeq !== null}
+                      onClick={() => jumpTo(row.item.seq)}
+                      title={row.item.text}
+                    >
+                      <span className="dso-dot dso-dotUser" />
+                      <span className="dso-text">{row.item.text}</span>
+                      {row.hasChildren && (
+                        <svg className="dso-chevron" width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                          <path d="M4 6l4 4 4-4" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+                        </svg>
+                      )}
+                      <span className="dso-time">{timeLabel(row.item.time)}</span>
+                    </button>
+                  </li>
+                )
+              }
+              if (row.type === 'compaction') {
+                return (
+                  <li key={`c${row.item.seq}`} className="dso-entry">
+                    <button
+                      type="button"
+                      className="dso-divider"
+                      onClick={() => jumpTo(row.item.seq)}
+                      title="跳转到压缩检查点"
+                    >
+                      <span className="dso-dividerLine" />
+                      <span>上下文已压缩</span>
+                      <span className="dso-dividerLine" />
+                    </button>
+                  </li>
+                )
+              }
+              // answer / orphan
+              const item = row.item
+              const seq = 'seq' in item ? item.seq : null
+              const active = seq !== null && seq === activeSeq
+              const rowKey = 'seq' in item ? `a${item.seq}` : `p${item.key}`
+              return (
+                <li key={rowKey} className="dso-entry">
+                  <button
+                    type="button"
+                    className={active ? 'dso-row dso-rowSub dso-rowActive' : 'dso-row dso-rowSub'}
+                    disabled={jumpingSeq !== null}
+                    onClick={() => {
+                      if (seq !== null) jumpTo(seq)
+                    }}
+                    title={item.text}
+                  >
+                    <span className="dso-dot dso-dotAssistant" />
+                    <span className="dso-text">{item.text}</span>
+                  </button>
+                </li>
+              )
+            })}
           </ul>
         )}
 
