@@ -1,5 +1,6 @@
+# ⚠️ lib/ 与 *.tgz 必须提交（不开源构建的安装前提）：
+# - git 装配（dsh plugin add github:...）直接取仓库归档，不含 lib/ 就装不上；
+# - Release tgz 由 npm pack 生成（files: ["lib"] 已含），tgz 不提交则仓库缺发布物。
 node_modules/
-lib/
-*.tgz
 .npm-cache/
 e2e-*.png

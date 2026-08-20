@@ -1,13 +1,18 @@
 {
   "name": "@dsh-external/dsh-chat-outline",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "对话大纲（提问+AI回答首句两级结构）：右侧悬停展开，完整索引全部提问与回答首句（经 history RPC 直读日志，不碰聊天窗口），点击跳转对应消息",
   "private": true,
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/tsietsi123/dsh-chat-outline.git"
+  },
   "type": "module",
   "main": "./lib/index.js",
   "types": "./lib/types/index.d.ts",
   "files": [
-    "lib"
+    "lib",
+    "cordis.patch.yml"
   ],
   "license": "BSD-3-Clause",
   "peerDependencies": {
@@ -42,6 +47,9 @@
     "./package.json": "./package.json"
   },
   "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
     "client": {
       "inject": [
         "@deepseek-ai/dsh-client-runtime",

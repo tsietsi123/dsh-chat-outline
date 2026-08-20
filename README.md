@@ -24,12 +24,69 @@
 - 无文本回答不产生条目；压缩检查点投影为「上下文已压缩」分隔标记。
 - 面板跟随对话滚动高亮当前阅读位置对应的条目（提问或回答）。
 
+## 安装（用户）
+
+本插件是标准 **bundle 插件**（`package.json` 声明 `dsh.bundle.patch` →
+`cordis.patch.yml` 插入 loader 入口），走**官方装配路径**，**不需要注入器**。
+
+### 方式 A：GitHub Release tgz（推荐，免构建）
+
+1. 在 [Releases](https://github.com/tsietsi123/dsh-chat-outline/releases)
+   下载 `dsh-external-dsh-chat-outline-<version>.tgz`；
+2. 解压（得到含 `lib/` 的独立目录）：
+
+   ```bash
+   mkdir outline-dist
+   tar -xzf dsh-external-dsh-chat-outline-0.4.0.tgz -C outline-dist --strip-components=1
+   ```
+
+3. 装配到 web profile（用绝对路径）：
+
+   ```bash
+   dsh plugin --profile web add "E:\...\outline-dist"
+   ```
+
+4. 重启 web（Ctrl+C 停掉 `dsh web` 再启动），刷新浏览器 → 会话页右侧出现「大纲」悬停条。
+
+### 方式 B：git 直接装配（仓库已提交 `lib/`，免构建）
+
+```bash
+dsh plugin --profile web add github:tsietsi123/dsh-chat-outline
+# 重启 web，刷新浏览器
+```
+
+### 方式 C：npm registry（可选；发布前需去掉 `private: true`）
+
+```bash
+npm publish
+dsh plugin --profile web add @dsh-external/dsh-chat-outline
+# 重启 web，刷新浏览器
+```
+
+### 方式 D：注入器运行时注入（开发/试用，免重启）
+
+```text
+对 AI 说：dev_inject_plugin {"dir": "<插件目录>"}
+```
+
+> ⚠️ 注入器 v0.3.3 的槽位白名单 `KNOWN_SLOTS` **缺 `details`**：需先在
+> `injector/src/index.ts` 与 `injector-dist/lib/index.js` 两处加入 `'details'`，
+> 再 `dev_reload_package dsh-super-injector` 自重载，否则注入预检会拦截
+> （报 `slots.register 缺合法 name`）。官方装配路径（方式 A/B/C）不受此影响。
+
+### 验证
+
+`dev_plugin_status` 清单出现 `@dsh-external/dsh-chat-outline [active]`；
+进入会话页，右边缘出现「大纲」悬停条：悬停展开两级索引（提问 + 缩进回答首句），
+点击条目平滑滚动跳转对应消息。
+
 ## 装配
 
 - 槽位：`details`（ui-layout 声明的右侧细节列，session 作用域），`priority: -1`
   遮蔽当前无入口的 ui-conversation DetailsPanel（插件卸载后自动恢复）。
 - 纯前端插件（无 host 逻辑），平台 `web`；`inject: ['slots', 'connection', 'sessions']`。
-- 注入器 slot 白名单已加入 `details`（dsh-super-injector src/index.ts + lib/index.js）。
+- 装配形态：`dsh.bundle.patch`（`cordis.patch.yml` insert 插件入口）+ `dsh.client`
+  （`lib/client.js` ModuleLoader bundle）——官方 bundle 路径；注入器路径仅作开发/试用。
 
 ## 验证
 

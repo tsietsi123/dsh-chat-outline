@@ -1,0 +1,8 @@
+# dsh-chat-outline bundle 层：插入插件 loader 入口。
+# 声明 dsh.bundle.patch 后，`dsh plugin --profile web add <本包>` 会把本包
+# 纳入 profile 的 bundles 层栈，随 web 启动装配（host entry + client 模块），
+# 无需注入器即可安装。
+- insert:
+    - id: dsh-chat-outline
+      name: '@dsh-external/dsh-chat-outline'
+      config: {}
