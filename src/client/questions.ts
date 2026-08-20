@@ -59,8 +59,8 @@ const CACHE_VERSION = 2
 export const MAX_FETCH_PAGES = 100
 /** 点击窗口外条目时的翻窗上限。 */
 export const MAX_JUMP_PAGES = 20
-/** 首句截断长度。 */
-export const FIRST_SENTENCE_MAX = 40
+/** 首句截断长度（用户示例完整句 44 字，放宽到 60 字留余量）。 */
+export const FIRST_SENTENCE_MAX = 60
 
 export function cacheKey(sessionId: string): string {
   return CACHE_PREFIX + sessionId
@@ -283,6 +283,25 @@ export function mergeItems(existing: OutlineItem[], incoming: OutlineItem[], cov
   return [...bySeq.values()].sort((a, b) => a.seq - b.seq)
 }
 
+/**
+ * 归一化：每个提问只保留第一条（seq 最小）回答；无归属回答全部保留。
+ * 统一作用于 history 拉取、增量校正与实时合并三条路径，
+ * 使存量缓存（曾存多条回答）在下次校正时自动收敛。
+ */
+export function keepFirstAnswerPerQuestion(items: OutlineItem[]): OutlineItem[] {
+  const firstByQuestion = new Map<number, AnswerRecord>()
+  const others: OutlineItem[] = []
+  for (const item of items) {
+    if (item.kind === 'answer' && item.questionSeq !== null) {
+      const existing = firstByQuestion.get(item.questionSeq)
+      if (existing === undefined || item.seq < existing.seq) firstByQuestion.set(item.questionSeq, item)
+    } else {
+      others.push(item)
+    }
+  }
+  return [...others, ...firstByQuestion.values()].sort((a, b) => a.seq - b.seq)
+}
+
 /** 索引范围信息。 */
 export function indexBounds(items: OutlineItem[]): { minSeq: number; maxSeq: number } {
   if (items.length === 0) return { minSeq: 0, maxSeq: 0 }
@@ -360,7 +379,7 @@ export async function fetchAllQuestions(api: HistoryApi, sessionId: string, sign
   const records = pages.flatMap((page) => page.records)
   const coveredMin = pages.length > 0 ? Math.min(...pages.map((page) => page.minSeq)) : 1
   const coveredMax = pages.length > 0 ? Math.max(...pages.map((page) => page.maxSeq)) : 0
-  return { items: foldRecords(records, null), complete, coveredMin, coveredMax }
+  return { items: keepFirstAnswerPerQuestion(foldRecords(records, null)), complete, coveredMin, coveredMax }
 }
 
 /**
@@ -402,6 +421,6 @@ export async function refreshFromCache(
   const coveredMin = Math.min(...pages.map((page) => page.minSeq))
   const coveredMax = Math.max(...pages.map((page) => page.maxSeq))
   const seed = seedQuestionFrom(cached.items, coveredMin)
-  const items = mergeItems(cached.items, foldRecords(records, seed), coveredMin, coveredMax)
+  const items = keepFirstAnswerPerQuestion(mergeItems(cached.items, foldRecords(records, seed), coveredMin, coveredMax))
   return { items, complete, coveredMin, coveredMax }
 }

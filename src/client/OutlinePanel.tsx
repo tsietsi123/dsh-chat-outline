@@ -26,6 +26,7 @@ import {
   loadCache,
   saveCache,
   indexBounds,
+  keepFirstAnswerPerQuestion,
   questionText,
   firstSentence,
   MAX_JUMP_PAGES,
@@ -347,7 +348,8 @@ export function OutlinePanel({ sessionId, useSession }: OutlinePanelProps): Reac
         }
       }
       if (!changed) return previous
-      return [...bySeq.values()].sort((a, b) => a.seq - b.seq)
+      // 每提问只保留第一条回答（与 history 侧同一规则）
+      return keepFirstAnswerPerQuestion([...bySeq.values()].sort((a, b) => a.seq - b.seq))
     })
   }, [liveQuestions, liveAnswers])
 
